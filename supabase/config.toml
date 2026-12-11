@@ -1,0 +1,4 @@
+# ExpireSmart Supabase config
+
+[functions.rescue-assistant]
+verify_jwt = true
