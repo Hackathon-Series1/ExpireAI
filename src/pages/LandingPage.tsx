@@ -14,7 +14,7 @@ export function LandingPage({ onEnter }: { onEnter: (mode: 'login' | 'register')
             <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-green-600 text-white">
               <Leaf size={18} />
             </span>
-            <span className="font-bold text-gray-900">ExpireSmart</span>
+            <span className="font-bold text-gray-900">ExpireAI</span>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={() => onEnter('login')}>Sign in</Button>
@@ -33,7 +33,7 @@ export function LandingPage({ onEnter }: { onEnter: (mode: 'login' | 'register')
           <span className="text-green-600">Prevent the waste.</span>
         </h1>
         <p className="mt-5 text-lg text-gray-500 max-w-2xl mx-auto leading-relaxed">
-          ExpireSmart watches your products, warns you before they expire, and shows you exactly what to
+          ExpireAI watches your products, warns you before they expire, and shows you exactly what to
           do with them — so food and stock get used, not thrown away.
         </p>
         <div className="mt-8 flex items-center justify-center gap-3 flex-wrap">
@@ -86,7 +86,7 @@ export function LandingPage({ onEnter }: { onEnter: (mode: 'login' | 'register')
             <ul className="mt-4 space-y-1.5 text-sm text-gray-600">
               <li className="flex items-center gap-2"><ScanLine size={14} className="text-emerald-500" /> Barcode & GS1 batch scanning</li>
               <li className="flex items-center gap-2"><BarChart3 size={14} className="text-emerald-500" /> Risk scores, discounts & analytics</li>
-              <li className="flex items-center gap-2"><Recycle size={14} className="text-emerald-500" /> Surplus rescue & impact reports</li>
+              <li className="flex items-center gap-2"><Recycle size={14} className="text-emerald-500" /> Surplus rescue &amp; demand analytics</li>
             </ul>
           </button>
         </div>
@@ -123,7 +123,7 @@ export function LandingPage({ onEnter }: { onEnter: (mode: 'login' | 'register')
           <Button onClick={() => onEnter('register')} className="!px-6 !py-3 !text-base">Create account <ArrowRight size={17} /></Button>
           <Button variant="secondary" onClick={() => onEnter('login')} className="!px-6 !py-3 !text-base">Sign in</Button>
         </div>
-        <p className="mt-14 text-xs text-gray-400">© {new Date().getFullYear()} ExpireSmart — Track Smarter. Rescue Earlier. Waste Less.</p>
+        <p className="mt-14 text-xs text-gray-400">© {new Date().getFullYear()} ExpireAI — Track Smarter. Rescue Earlier. Waste Less.</p>
       </section>
     </div>
   );

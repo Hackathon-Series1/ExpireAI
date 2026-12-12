@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Package, AlertTriangle, XCircle, DollarSign, TrendingUp, Plus, ChefHat, History,
   ShoppingCart, ScanLine, Recycle, Percent, Layers, MinusCircle,
 } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
 import { AppShell } from '@/components/AppShell';
 import { Card, StatCard, Badge, Button, EmptyState, Spinner, Modal, Field, inputClass, Alert, useToast } from '@/components/ui';
 import type { Inventory, ProductRow } from '@/lib/useInventory';
@@ -10,12 +11,12 @@ import { RISK_STYLES, RISK_LEVEL_STYLES, getExpiryInfo, formatDate, todayStr, ad
 import { CATEGORIES, UNITS, type Product } from '@/lib/types';
 import { UseFirstRow, NotificationsView } from './HouseholdApp';
 import { RescueChat } from './RescueChat';
-import { ImpactReports } from './ImpactReports';
 import { ScanProductPage } from './ScanProduct';
 import { SettingsPage } from './SettingsPage';
 import { SurplusRescuePage } from './SurplusRescue';
 import { FreshnessPage } from './FreshnessPage';
 import { ReminderPopup } from './ReminderPopup';
+import { MarketAnalyticsPage } from './MarketAnalytics';
 
 export const BUSINESS_NAV = [
   { id: 'dashboard', label: 'Dashboard' },
@@ -29,8 +30,8 @@ export const BUSINESS_NAV = [
   { id: 'rescue', label: 'Rescue My Stock' },
   { id: 'surplus', label: 'Surplus Rescue' },
   { id: 'freshness', label: 'Freshness After Opening' },
-  { id: 'reports', label: 'Impact Reports' },
   { id: 'analytics', label: 'Analytics' },
+  { id: 'market_ml', label: 'Demand & ML Insights' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'settings', label: 'Settings' },
 ];
@@ -45,7 +46,7 @@ export function BusinessApp({ inv }: { inv: Inventory }) {
   };
 
   return (
-    <AppShell nav={BUSINESS_NAV} active={page} onNavigate={setPage} notifications={inv.notifications}>
+    <AppShell nav={BUSINESS_NAV} active={page} onNavigate={setPage} notifications={inv.notifications} onMarkAllRead={inv.markAllNotificationsRead}>
       {!inv.loading && <ReminderPopup inv={inv} onViewProduct={setPage} />}
       {page === 'dashboard' && <BusinessDashboard inv={inv} onNavigate={setPage} onRescue={openRescue} />}
       {page === 'inventory' && <BusinessInventory inv={inv} onRescue={openRescue} />}
@@ -58,8 +59,8 @@ export function BusinessApp({ inv }: { inv: Inventory }) {
       {page === 'rescue' && <RescueChat rows={inv.rows} focusProductId={focusProductId} onClearFocus={() => setFocusProductId(null)} />}
       {page === 'surplus' && <SurplusRescuePage inv={inv} />}
       {page === 'freshness' && <FreshnessPage inv={inv} onRescue={openRescue} />}
-      {page === 'reports' && <ImpactReports inv={inv} />}
       {page === 'analytics' && <Analytics inv={inv} />}
+      {page === 'market_ml' && <MarketAnalyticsPage />}
       {page === 'notifications' && <NotificationsView inv={inv} />}
       {page === 'settings' && <SettingsPage inv={inv} />}
     </AppShell>
@@ -102,8 +103,8 @@ function BusinessDashboard({ inv, onNavigate, onRescue }: { inv: Inventory; onNa
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
-        <StatCard icon={<Recycle size={14} />} label="Products rescued" value={rescuedQty} tone="success" onClick={() => onNavigate('reports')} />
-        <StatCard icon={<TrashIcon />} label="Products wasted" value={wastedQty} tone="danger" onClick={() => onNavigate('reports')} />
+        <StatCard icon={<Recycle size={14} />} label="Products rescued" value={rescuedQty} tone="success" />
+        <StatCard icon={<TrashIcon />} label="Products wasted" value={wastedQty} tone="danger" />
         <StatCard icon={<DollarSign size={14} />} label="Total revenue" value={`$${revenue.toFixed(0)}`} tone="success" onClick={() => onNavigate('analytics')} />
       </div>
 
@@ -133,6 +134,7 @@ function BusinessDashboard({ inv, onNavigate, onRescue }: { inv: Inventory; onNa
             <QuickAction icon={<ShoppingCart size={18} />} label="Sales terminal" onClick={() => onNavigate('terminal')} />
             <QuickAction icon={<Percent size={18} />} label="Discounts" onClick={() => onNavigate('discounts')} />
             <QuickAction icon={<Plus size={18} />} label="Add product" onClick={() => onNavigate('inventory')} />
+            <QuickAction icon={<TrendingUp size={18} />} label="Demand & ML Insights" onClick={() => onNavigate('market_ml')} />
           </div>
         </Card>
       </div>
@@ -818,13 +820,45 @@ function RiskOverview({ inv, onRescue }: { inv: Inventory; onRescue: (id: string
 function DiscountsView({ inv }: { inv: Inventory }) {
   const { showToast } = useToast();
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await supabase
+        .from('discount_recommendations')
+        .select('batch_id, status')
+        .in('status', ['approved', 'rejected']);
+      if (error) { showToast('error', error.message); return; }
+      if (data) {
+        const map: Record<string, boolean> = {};
+        for (const r of data as { batch_id: string; status: string }[]) map[r.batch_id] = true;
+        setDismissed(map);
+      }
+    })();
+  }, [showToast]);
+
   const suggestions = inv.computeSuggestionsForBatches().filter(({ batch }) => !dismissed[batch.id]);
 
   const apply = async (batchId: string, percent: number, reason: string, currentPrice: number) => {
     const suggested = Math.round(currentPrice * (1 - percent / 100) * 100) / 100;
     const res = await inv.updateBatch(batchId, { selling_price: suggested });
     if (res.error) { showToast('error', res.error); return; }
+    const { error: recErr } = await supabase.from('discount_recommendations').upsert(
+      { batch_id: batchId, suggested_discount_percent: percent, reason, suggested_price: suggested, status: 'approved' },
+      { onConflict: 'user_id,batch_id' },
+    );
+    if (recErr) { showToast('error', recErr.message); return; }
     showToast('success', `Discount applied — new price $${suggested.toFixed(2)}`);
+    setDismissed((d) => ({ ...d, [batchId]: true }));
+  };
+
+  const reject = async (batchId: string, percent: number, reason: string, currentPrice: number) => {
+    const suggested = Math.round(currentPrice * (1 - percent / 100) * 100) / 100;
+    const { error: recErr } = await supabase.from('discount_recommendations').upsert(
+      { batch_id: batchId, suggested_discount_percent: percent, reason, suggested_price: suggested, status: 'rejected' },
+      { onConflict: 'user_id,batch_id' },
+    );
+    if (recErr) { showToast('error', recErr.message); return; }
+    showToast('info', 'Discount suggestion dismissed');
     setDismissed((d) => ({ ...d, [batchId]: true }));
   };
 
@@ -859,7 +893,7 @@ function DiscountsView({ inv }: { inv: Inventory }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <Button variant="primary" onClick={() => apply(batch.id, suggestion.percent, suggestion.reason, Number(batch.selling_price))}>Approve</Button>
-                  <Button variant="secondary" onClick={() => setDismissed((d) => ({ ...d, [batch.id]: true }))}>Reject</Button>
+                  <Button variant="secondary" onClick={() => reject(batch.id, suggestion.percent, suggestion.reason, Number(batch.selling_price))}>Reject</Button>
                 </div>
               </div>
             </Card>

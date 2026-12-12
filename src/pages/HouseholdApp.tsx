@@ -6,10 +6,10 @@ import type { Inventory, ProductRow } from '@/lib/useInventory';
 import { RISK_STYLES, getExpiryInfo, formatDate, todayStr, addDaysStr } from '@/lib/intelligence';
 import { CATEGORIES, STORAGE_LOCATIONS, UNITS, type Product } from '@/lib/types';
 import { RescueChat } from './RescueChat';
-import { ImpactReports } from './ImpactReports';
 import { SettingsPage } from './SettingsPage';
 import { FreshnessPage } from './FreshnessPage';
 import { ReminderPopup } from './ReminderPopup';
+import { MarketAnalyticsPage } from './MarketAnalytics';
 import { getFreshnessInfo, FRESHNESS_STYLES, toDateStr } from '@/lib/freshness';
 
 export const HOUSEHOLD_NAV = [
@@ -20,7 +20,7 @@ export const HOUSEHOLD_NAV = [
   { id: 'consumption', label: 'Consumption Tracker' },
   { id: 'shopping', label: 'Shopping List' },
   { id: 'rescue', label: 'Rescue My Stock' },
-  { id: 'reports', label: 'Impact Reports' },
+  { id: 'market_ml', label: 'Demand & ML Insights' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'settings', label: 'Settings' },
 ];
@@ -40,6 +40,7 @@ export function HouseholdApp({ inv }: { inv: Inventory }) {
       active={page}
       onNavigate={setPage}
       notifications={inv.notifications}
+      onMarkAllRead={inv.markAllNotificationsRead}
     >
       {!inv.loading && <ReminderPopup inv={inv} onViewProduct={setPage} />}
       {page === 'dashboard' && <HouseholdDashboard inv={inv} onNavigate={setPage} onRescue={openRescue} />}
@@ -49,7 +50,7 @@ export function HouseholdApp({ inv }: { inv: Inventory }) {
       {page === 'consumption' && <ConsumptionTracker inv={inv} />}
       {page === 'shopping' && <ShoppingListView inv={inv} />}
       {page === 'rescue' && <RescueChat rows={inv.rows} focusProductId={focusProductId} onClearFocus={() => setFocusProductId(null)} />}
-      {page === 'reports' && <ImpactReports inv={inv} />}
+      {page === 'market_ml' && <MarketAnalyticsPage />}
       {page === 'notifications' && <NotificationsView inv={inv} />}
       {page === 'settings' && <SettingsPage inv={inv} />}
     </AppShell>
@@ -93,6 +94,15 @@ function HouseholdDashboard({ inv, onNavigate, onRescue }: { inv: Inventory; onN
           You have {expiringSoon.length} product{expiringSoon.length === 1 ? '' : 's'} expiring within 7 days. Check the <strong>Use First</strong> list.
         </Alert>
       )}
+
+      <div className="flex items-center justify-between gap-3 flex-wrap bg-white rounded-2xl border border-gray-100 px-4 py-3 shadow-sm">
+        <div className="text-xs text-gray-600">
+          Explore the 30-product synthetic dataset, demand trends, and 7-day ML forecasts separately from your personal inventory.
+        </div>
+        <Button variant="secondary" className="!py-1.5 !text-xs shrink-0" onClick={() => onNavigate('market_ml')}>
+          Open Demand &amp; ML Insights
+        </Button>
+      </div>
 
       <div className="grid lg:grid-cols-2 gap-6">
         <Card>

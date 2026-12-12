@@ -83,7 +83,7 @@ export function AuthPage({ initialMode, onBack }: { initialMode?: Mode; onBack?:
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-green-600 text-white shadow-lg shadow-green-600/20 mb-3">
             <Leaf size={28} />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900">ExpireSmart</h1>
+          <h1 className="text-2xl font-bold text-gray-900">ExpireAI</h1>
           <p className="text-sm text-gray-500 mt-1">Track Smarter. Rescue Earlier. Waste Less.</p>
         </div>
 
@@ -169,7 +169,7 @@ export function AuthPage({ initialMode, onBack }: { initialMode?: Mode; onBack?:
         </div>
 
         <p className="text-center text-xs text-gray-400 mt-6">
-          {mode === 'login' ? 'New to ExpireSmart? Switch to Create account above.' : 'Already registered? Switch to Sign in above.'}
+          {mode === 'login' ? 'New to ExpireAI? Switch to Create account above.' : 'Already registered? Switch to Sign in above.'}
         </p>
       </div>
     </div>

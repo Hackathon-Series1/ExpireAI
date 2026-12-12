@@ -92,10 +92,29 @@ export interface ShoppingListItem {
   created_at: string;
 }
 
+export interface AgentToolTrace {
+  tool: string;
+  status: 'ok' | 'error';
+  summary: string;
+}
+
+export interface ProposedAgentAction {
+  id: string;
+  tool: 'create_reminder' | 'add_to_shopping_list';
+  title: string;
+  summary: string;
+  params: Record<string, unknown>;
+  status: 'pending' | 'rejected' | 'executed' | 'failed';
+  resultMessage?: string;
+  errorMessage?: string;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   source?: 'llm' | 'rules';
+  toolTrace?: AgentToolTrace[];
+  proposedActions?: ProposedAgentAction[];
   created_at?: string;
 }
 

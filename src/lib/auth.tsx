@@ -6,6 +6,7 @@ import type { Profile } from './types';
 interface AuthState {
   session: Session | null;
   profile: Profile | null;
+  profileError: string;
   loading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -14,6 +15,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState>({
   session: null,
   profile: null,
+  profileError: '',
   loading: true,
   signOut: async () => {},
   refreshProfile: async () => {},
@@ -22,15 +24,36 @@ const AuthContext = createContext<AuthState>({
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileError, setProfileError] = useState('');
   const [loading, setLoading] = useState(true);
 
+  const loadProfile = async (userId: string) => {
+    setProfileError('');
+    const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+    if (error) {
+      setProfile(null);
+      setProfileError(`Could not load your profile: ${error.message}`);
+      return;
+    }
+    if (!data) {
+      setProfile(null);
+      setProfileError('Your account profile was not found. Please try signing out and back in, or contact support.');
+      return;
+    }
+    setProfile(data);
+  };
+
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (error) {
+        setProfileError(`Could not verify your session: ${error.message}`);
+        setLoading(false);
+        return;
+      }
       setSession(data.session);
       if (data.session) {
         (async () => {
-          const { data: p } = await supabase.from('profiles').select('*').eq('id', data.session!.user.id).maybeSingle();
-          setProfile(p ?? null);
+          await loadProfile(data.session!.user.id);
           setLoading(false);
         })();
       } else {
@@ -42,11 +65,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(newSession);
       if (newSession) {
         (async () => {
-          const { data: p } = await supabase.from('profiles').select('*').eq('id', newSession.user.id).maybeSingle();
-          setProfile(p ?? null);
+          await loadProfile(newSession.user.id);
         })();
       } else {
         setProfile(null);
+        setProfileError('');
       }
     });
 
@@ -56,16 +79,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     await supabase.auth.signOut();
     setProfile(null);
+    setProfileError('');
   };
 
   const refreshProfile = async () => {
     if (!session) return;
-    const { data } = await supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
-    setProfile(data ?? null);
+    await loadProfile(session.user.id);
   };
 
   return (
-    <AuthContext.Provider value={{ session, profile, loading, signOut, refreshProfile }}>
+    <AuthContext.Provider value={{ session, profile, profileError, loading, signOut, refreshProfile }}>
       {children}
     </AuthContext.Provider>
   );

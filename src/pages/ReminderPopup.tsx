@@ -60,7 +60,9 @@ export function ReminderPopup({ inv, onViewProduct }: { inv: Inventory; onViewPr
             (e) => e.product_id === c.productId && e.deadline_kind === c.deadlineKind && e.due_date === c.deadlineDate,
           );
           if (existing) {
-            if (existing.status === 'snoozed') await inv.updateReminderEvent(existing.id, 'shown');
+            if (existing.status === 'snoozed') {
+              await inv.upsertReminderEvent(c.productId, c.deadlineKind, c.deadlineDate, 'shown');
+            }
           } else {
             await inv.recordReminderShown(c.productId, c.deadlineKind, c.deadlineDate);
           }
@@ -74,20 +76,16 @@ export function ReminderPopup({ inv, onViewProduct }: { inv: Inventory; onViewPr
 
   const dismiss = async () => {
     if (!current) return;
-    const existing = inv.reminderEvents.find(
-      (e) => e.product_id === current.productId && e.deadline_kind === current.deadlineKind && e.due_date === current.deadlineDate,
-    );
-    if (existing) await inv.updateReminderEvent(existing.id, 'dismissed');
+    const res = await inv.upsertReminderEvent(current.productId, current.deadlineKind, current.deadlineDate, 'dismissed');
+    if (res.error) { showToast('error', res.error); return; }
     setIdx((i) => i + 1);
   };
 
   const snooze = async (hours: number) => {
     if (!current) return;
-    const existing = inv.reminderEvents.find(
-      (e) => e.product_id === current.productId && e.deadline_kind === current.deadlineKind && e.due_date === current.deadlineDate,
-    );
     const until = new Date(Date.now() + hours * 3600000).toISOString();
-    if (existing) await inv.updateReminderEvent(existing.id, 'snoozed', until);
+    const res = await inv.upsertReminderEvent(current.productId, current.deadlineKind, current.deadlineDate, 'snoozed', until);
+    if (res.error) { showToast('error', res.error); return; }
     showToast('info', `Reminder snoozed until ${new Date(until).toLocaleString([], { hour: '2-digit', minute: '2-digit', weekday: 'short' })}`);
     setIdx((i) => i + 1);
   };
@@ -98,7 +96,11 @@ export function ReminderPopup({ inv, onViewProduct }: { inv: Inventory; onViewPr
     if (row && row.totalRemaining > 0) {
       const res = await inv.recordConsumption(row.product.id, row.totalRemaining);
       if (res.error) { showToast('error', res.error); return; }
+      const remRes = await inv.upsertReminderEvent(current.productId, current.deadlineKind, current.deadlineDate, 'resolved');
+      if (remRes.error) { showToast('error', remRes.error); return; }
       showToast('success', `${row.product.name} marked as finished`);
+    } else {
+      await inv.upsertReminderEvent(current.productId, current.deadlineKind, current.deadlineDate, 'resolved');
     }
     setIdx((i) => i + 1);
   };

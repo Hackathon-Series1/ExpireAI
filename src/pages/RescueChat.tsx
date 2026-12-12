@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Send, Sparkles, Bot, User, Trash2, Sparkle } from 'lucide-react';
+import { Send, Sparkles, Bot, User, Trash2, Sparkle, Check, X, Wrench, AlertCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
-import type { ChatMessage } from '@/lib/types';
+import type { ChatMessage, ProposedAgentAction } from '@/lib/types';
 import type { ProductRow } from '@/lib/useInventory';
 import { Button, Card, Spinner, Alert, Badge } from '@/components/ui';
 import { RISK_STYLES, getExpiryInfo } from '@/lib/intelligence';
@@ -57,17 +57,30 @@ export function RescueChat({ rows, focusProductId, onClearFocus }: {
     })();
   }, [session]);
 
-  const saveConversation = async (msgs: ChatMessage[], productId: string | null) => {
-    if (!session) return;
+  const saveConversation = async (msgs: ChatMessage[], productId: string | null): Promise<boolean> => {
+    if (!session) return false;
     if (conversationId) {
-      await supabase.from('ai_conversations').update({ messages: msgs, product_id: productId, updated_at: new Date().toISOString() }).eq('id', conversationId);
+      const { error: updErr } = await supabase
+        .from('ai_conversations')
+        .update({ messages: msgs, product_id: productId, updated_at: new Date().toISOString() })
+        .eq('id', conversationId);
+      if (updErr) {
+        setError(`Could not save conversation: ${updErr.message}`);
+        return false;
+      }
+      return true;
     } else {
-      const { data } = await supabase
+      const { data, error: insErr } = await supabase
         .from('ai_conversations')
         .insert({ messages: msgs, product_id: productId })
         .select('id')
         .maybeSingle();
+      if (insErr) {
+        setError(`Could not save conversation: ${insErr.message}`);
+        return false;
+      }
       if (data) setConversationId(data.id);
+      return true;
     }
   };
 
@@ -94,15 +107,104 @@ export function RescueChat({ rows, focusProductId, onClearFocus }: {
           history: messages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
         }),
       });
-      if (!res.ok) throw new Error(`Request failed (${res.status})`);
-      const json = await res.json();
-      if (!json || typeof json.answer !== 'string') throw new Error('Unexpected response');
-      const aiMsg: ChatMessage = { role: 'assistant', content: json.answer, source: json.source, created_at: new Date().toISOString() };
+      const json = await res.json().catch(() => null) as {
+        answer?: unknown;
+        source?: ChatMessage['source'];
+        toolTrace?: ChatMessage['toolTrace'];
+        proposedActions?: ProposedAgentAction[];
+        error?: string;
+      } | null;
+      if (!res.ok) throw new Error(json?.error || `Request failed (${res.status})`);
+      if (!json || typeof json.answer !== 'string' || !json.answer.trim()) throw new Error('Unexpected empty response');
+      const aiMsg: ChatMessage = {
+        role: 'assistant',
+        content: json.answer,
+        source: json.source,
+        toolTrace: Array.isArray(json.toolTrace) ? json.toolTrace : undefined,
+        proposedActions: Array.isArray(json.proposedActions) ? json.proposedActions : undefined,
+        created_at: new Date().toISOString(),
+      };
       const withAi = [...next, aiMsg];
       setMessages(withAi);
       await saveConversation(withAi, productId);
-    } catch {
-      setError('Could not reach the assistant. Please check your connection and try again.');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not reach the assistant. Please check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActionDecision = async (msgIdx: number, actionId: string, decision: 'approve' | 'reject') => {
+    if (!session || busy) return;
+    const msg = messages[msgIdx];
+    const action = msg?.proposedActions?.find((a) => a.id === actionId);
+    if (!action || action.status !== 'pending') return;
+
+    if (decision === 'reject') {
+      const updated = messages.map((m, i) =>
+        i !== msgIdx
+          ? m
+          : {
+              ...m,
+              proposedActions: m.proposedActions?.map((a) =>
+                a.id === actionId ? { ...a, status: 'rejected' as const, resultMessage: 'Rejected by user — no database changes made.' } : a,
+              ),
+            },
+      );
+      setMessages(updated);
+      await saveConversation(updated, focusProductId);
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/rescue-assistant`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({
+          executeAction: { tool: action.tool, params: action.params },
+        }),
+      });
+      const json = await res.json().catch(() => null) as { ok?: boolean; resultMessage?: string; error?: string } | null;
+      const ok = res.ok && json?.ok === true;
+      const updated = messages.map((m, i) =>
+        i !== msgIdx
+          ? m
+          : {
+              ...m,
+              proposedActions: m.proposedActions?.map((a) =>
+                a.id === actionId
+                  ? {
+                      ...a,
+                      status: ok ? ('executed' as const) : ('failed' as const),
+                      resultMessage: ok ? (json?.resultMessage || 'Action completed.') : undefined,
+                      errorMessage: ok ? undefined : (json?.error || `Execution failed (${res.status})`),
+                    }
+                  : a,
+              ),
+            },
+      );
+      setMessages(updated);
+      await saveConversation(updated, focusProductId);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Action execution failed.';
+      const updated = messages.map((m, i) =>
+        i !== msgIdx
+          ? m
+          : {
+              ...m,
+              proposedActions: m.proposedActions?.map((a) =>
+                a.id === actionId ? { ...a, status: 'failed' as const, errorMessage: errMsg } : a,
+              ),
+            },
+      );
+      setMessages(updated);
+      await saveConversation(updated, focusProductId);
     } finally {
       setBusy(false);
     }
@@ -172,7 +274,80 @@ export function RescueChat({ rows, focusProductId, onClearFocus }: {
                   m.role === 'user' ? 'bg-green-600 text-white rounded-br-md' : 'bg-white border border-gray-100 text-gray-800 rounded-bl-md shadow-sm'
                 }`}
               >
+                {m.role === 'assistant' && m.toolTrace && m.toolTrace.length > 0 && (
+                  <div className="mb-2 pb-2 border-b border-gray-100 space-y-1">
+                    <div className="text-[11px] font-semibold text-gray-500 flex items-center gap-1">
+                      <Wrench size={11} /> Agent analysis
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {m.toolTrace.map((t, ti) => (
+                        <span
+                          key={ti}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                            t.status === 'ok'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
+                          title={t.summary}
+                        >
+                          {t.tool}: {t.summary}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {m.content}
+                {m.role === 'assistant' && m.proposedActions && m.proposedActions.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    {m.proposedActions.map((act) => (
+                      <div key={act.id} className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-gray-900">{act.title}</span>
+                          <Badge
+                            className={
+                              act.status === 'executed'
+                                ? 'bg-green-100 text-green-700 border-green-200'
+                                : act.status === 'rejected'
+                                  ? 'bg-gray-100 text-gray-600 border-gray-200'
+                                  : act.status === 'failed'
+                                    ? 'bg-red-100 text-red-700 border-red-200'
+                                    : 'bg-amber-100 text-amber-700 border-amber-200'
+                            }
+                          >
+                            {act.status}
+                          </Badge>
+                        </div>
+                        <p className="text-gray-600">{act.summary}</p>
+                        {act.resultMessage && <p className="text-green-700 font-medium">{act.resultMessage}</p>}
+                        {act.errorMessage && (
+                          <p className="text-red-600 font-medium flex items-center gap-1">
+                            <AlertCircle size={12} /> {act.errorMessage}
+                          </p>
+                        )}
+                        {act.status === 'pending' && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <Button
+                              variant="primary"
+                              disabled={busy}
+                              className="!px-2.5 !py-1 !text-xs"
+                              onClick={() => handleActionDecision(i, act.id, 'approve')}
+                            >
+                              <Check size={12} /> Approve
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              disabled={busy}
+                              className="!px-2.5 !py-1 !text-xs"
+                              onClick={() => handleActionDecision(i, act.id, 'reject')}
+                            >
+                              <X size={12} /> Reject
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {m.role === 'assistant' && m.source === 'rules' && (
                   <span className="block mt-2 text-[11px] text-amber-600 flex items-center gap-1">
                     <Sparkle size={11} /> Rule-based response

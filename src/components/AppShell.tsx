@@ -8,11 +8,12 @@ export interface NavItem {
   label: string;
 }
 
-export function AppShell({ nav, active, onNavigate, notifications, children, headerRight }: {
+export function AppShell({ nav, active, onNavigate, notifications, onMarkAllRead, children, headerRight }: {
   nav: NavItem[];
   active: string;
   onNavigate: (id: string) => void;
   notifications: AppNotification[];
+  onMarkAllRead?: () => Promise<unknown> | void;
   children: ReactNode;
   headerRight?: ReactNode;
 }) {
@@ -53,7 +54,7 @@ export function AppShell({ nav, active, onNavigate, notifications, children, hea
                 <Leaf size={18} />
               </span>
               <div>
-                <div className="font-bold text-gray-900 leading-tight">ExpireSmart</div>
+                <div className="font-bold text-gray-900 leading-tight">ExpireAI</div>
                 <div className="text-[11px] text-gray-400 leading-tight">
                   {profile?.account_type === 'business'
                     ? profile.business_name || 'Business workspace'
@@ -78,7 +79,7 @@ export function AppShell({ nav, active, onNavigate, notifications, children, hea
                 )}
               </button>
               {notifOpen && (
-                <NotificationPanel notifications={notifications} onClose={() => setNotifOpen(false)} onNavigate={onNavigate} />
+                <NotificationPanel notifications={notifications} onMarkAllRead={onMarkAllRead} onClose={() => setNotifOpen(false)} onNavigate={onNavigate} />
               )}
             </div>
             <div className="hidden sm:block text-right">
@@ -120,8 +121,9 @@ export function AppShell({ nav, active, onNavigate, notifications, children, hea
   );
 }
 
-function NotificationPanel({ notifications, onClose, onNavigate }: {
+function NotificationPanel({ notifications, onMarkAllRead, onClose, onNavigate }: {
   notifications: AppNotification[];
+  onMarkAllRead?: () => Promise<unknown> | void;
   onClose: () => void;
   onNavigate: (id: string) => void;
 }) {
@@ -134,6 +136,10 @@ function NotificationPanel({ notifications, onClose, onNavigate }: {
   };
 
   const markAll = async () => {
+    if (onMarkAllRead) {
+      await onMarkAllRead();
+      return;
+    }
     const unreadIds = notifications.filter((n) => !n.is_read).map((n) => n.id);
     if (unreadIds.length === 0 || !session) return;
     await fetch(`${import.meta.env.VITE_SUPABASE_URL}/rest/v1/notifications?id=in.(${unreadIds.join(',')})`, {
@@ -146,7 +152,6 @@ function NotificationPanel({ notifications, onClose, onNavigate }: {
       },
       body: JSON.stringify({ is_read: true }),
     });
-    window.dispatchEvent(new Event('notifications-changed'));
   };
 
   return (

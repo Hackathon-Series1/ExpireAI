@@ -51,10 +51,10 @@ export function SettingsPage({ inv, onDone }: { inv: Inventory; onDone?: () => v
         <h2 className="font-semibold text-gray-900 flex items-center gap-2"><Sparkles size={16} className="text-green-600" /> Demo data</h2>
         <p className="text-sm text-gray-500 mt-1 mb-4">
           Adds a realistic set of sample products with varied expiry dates (2 days, 5 days, expired, etc.), so you can
-          explore dashboards, risk scores, the AI assistant and impact reports with meaningful data.
+          explore dashboards, risk scores, and the AI assistant with meaningful data.
         </p>
         {done ? (
-          <Alert kind="success">Demo data added. Explore your dashboard, Use First list and Impact Reports.</Alert>
+          <Alert kind="success">Demo data added. Explore your dashboard and Use First list.</Alert>
         ) : (
           <Button onClick={seed} disabled={busy || inv.rows.length > 0}>
             {busy ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}

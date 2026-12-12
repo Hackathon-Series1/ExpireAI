@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from './supabase';
 import { useAuth } from './auth';
 import type { AppNotification, Batch, InventoryTransaction, Product, Sale, ShoppingListItem, ReminderDefaults, ReminderEvent } from './types';
-import { computeRiskScore, computeVelocity, getExpiryInfo, suggestDiscount, type RiskScore } from './intelligence';
+import { computeRiskScore, computeVelocity, getExpiryInfo, suggestDiscount, todayStr, type RiskScore } from './intelligence';
+
+const DISMISSED_PREFIX = '[dismissed] ';
 
 export interface ProductRow {
   product: Product;
@@ -67,7 +69,7 @@ export function useInventory() {
       supabase.from('reminder_defaults').select('*').maybeSingle(),
       supabase.from('reminder_events').select('*').order('shown_at', { ascending: false }).limit(300),
     ]);
-    if (p.error || b.error || t.error || s.error || n.error || sl.error) {
+    if (p.error || b.error || t.error || s.error || n.error || sl.error || rd.error || re.error) {
       setError('Could not load your inventory. Please try again.');
       setLoading(false);
       return;
@@ -76,7 +78,7 @@ export function useInventory() {
     setBatches(b.data ?? []);
     setTransactions(t.data ?? []);
     setSales(s.data ?? []);
-    setNotifications(n.data ?? []);
+    setNotifications((n.data ?? []).filter((item) => !item.message.startsWith(DISMISSED_PREFIX)));
     setShoppingList(sl.data ?? []);
     setReminderDefaults((rd.data as ReminderDefaults) ?? null);
     setReminderEvents(re.data ?? []);
@@ -102,7 +104,7 @@ export function useInventory() {
         : null;
       const isLowStock = totalRemaining > 0 && totalRemaining <= Number(product.min_threshold);
       const inventoryValue = pb.reduce((s, b) => s + Number(b.remaining_quantity) * Number(b.purchase_price), 0);
-      const isExpired = totalRemaining > 0 && pb.every((b) => Number(b.remaining_quantity) === 0 || b.expiry_date < new Date().toISOString().slice(0, 10));
+      const isExpired = totalRemaining > 0 && pb.every((b) => Number(b.remaining_quantity) === 0 || b.expiry_date < todayStr());
       return { product, batches: pb, totalRemaining, totalInitial, nextExpiry, risk, velocity, isLowStock, inventoryValue, isExpired };
     });
   }, [products, batches, transactions]);
@@ -135,7 +137,7 @@ export function useInventory() {
     if (pErr || !prod) return { error: pErr?.message ?? 'Could not save product.' };
 
     if (input.batch) {
-      const { error: bErr } = await supabase.from('batches').insert({
+      const { data: insertedBatch, error: bErr } = await supabase.from('batches').insert({
         product_id: prod.id,
         batch_number: input.batch.batchNumber || null,
         manufacturing_date: input.batch.manufacturingDate || null,
@@ -145,18 +147,18 @@ export function useInventory() {
         purchase_price: input.batch.purchasePrice ?? 0,
         selling_price: input.batch.sellingPrice ?? 0,
         min_threshold: input.batch.minThreshold ?? 0,
-      });
+      }).select('id').maybeSingle();
       if (bErr) return { error: bErr.message };
-      await supabase.from('inventory_transactions').insert({
+      const { error: txErr } = await supabase.from('inventory_transactions').insert({
         product_id: prod.id,
-        batch_id: null,
+        batch_id: insertedBatch?.id ?? null,
         transaction_type: 'initial',
         quantity: input.batch.quantity,
         reason: 'Initial stock',
         unit_cost: input.batch.purchasePrice ?? 0,
       });
+      if (txErr) return { error: txErr.message };
     }
-    await generateNotifications();
     await reload();
     return { error: null };
   };
@@ -164,7 +166,7 @@ export function useInventory() {
   const addBatch = async (productId: string, batch: NonNullable<NewProductInput['batch']>): Promise<{ error: string | null }> => {
     if (!batch.expiryDate) return { error: 'Expiry date is required.' };
     if (!(Number(batch.quantity) > 0)) return { error: 'Quantity must be greater than zero.' };
-    const { error: bErr } = await supabase.from('batches').insert({
+    const { data: insertedBatch, error: bErr } = await supabase.from('batches').insert({
       product_id: productId,
       batch_number: batch.batchNumber || null,
       manufacturing_date: batch.manufacturingDate || null,
@@ -174,9 +176,17 @@ export function useInventory() {
       purchase_price: batch.purchasePrice ?? 0,
       selling_price: batch.sellingPrice ?? 0,
       min_threshold: batch.minThreshold ?? 0,
-    });
+    }).select('id').maybeSingle();
     if (bErr) return { error: bErr.message };
-    await generateNotifications();
+    const { error: txErr } = await supabase.from('inventory_transactions').insert({
+      product_id: productId,
+      batch_id: insertedBatch?.id ?? null,
+      transaction_type: 'restock',
+      quantity: batch.quantity,
+      reason: 'Restocked batch',
+      unit_cost: batch.purchasePrice ?? 0,
+    });
+    if (txErr) return { error: txErr.message };
     await reload();
     return { error: null };
   };
@@ -184,7 +194,6 @@ export function useInventory() {
   const updateBatch = async (batchId: string, updates: Partial<Pick<Batch, 'batch_number' | 'expiry_date' | 'initial_quantity' | 'remaining_quantity' | 'purchase_price' | 'selling_price' | 'min_threshold' | 'manufacturing_date'>>): Promise<{ error: string | null }> => {
     const { error } = await supabase.from('batches').update(updates).eq('id', batchId);
     if (error) return { error: error.message };
-    await generateNotifications();
     await reload();
     return { error: null };
   };
@@ -247,7 +256,7 @@ export function useInventory() {
       .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
     if (pb.length === 0) return { error: 'No stock available for this product.' };
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayStr();
     let candidates = pb;
     if (opts.type === 'sale') {
       candidates = pb.filter((b) => b.expiry_date >= today);
@@ -271,14 +280,16 @@ export function useInventory() {
     for (const { batch, take } of rows) {
       const unitPrice = opts.unitPriceOverride ?? (Number(batch.selling_price) || 0);
       const unitCost = Number(batch.purchase_price) || 0;
-      const { error: chkErr } = await supabase.rpc('sell_batch_security_check', { p_batch_id: batch.id, p_qty: take });
-      if (chkErr) return { error: chkErr.message };
+      if (opts.type === 'sale') {
+        const { error: chkErr } = await supabase.rpc('sell_batch_security_check', { p_batch_id: batch.id, p_qty: take });
+        if (chkErr) return { error: chkErr.message };
+      }
       const { error: upErr } = await supabase
         .from('batches')
         .update({ remaining_quantity: Number(batch.remaining_quantity) - take })
         .eq('id', batch.id);
       if (upErr) return { error: upErr.message };
-      await supabase.from('inventory_transactions').insert({
+      const { error: txErr } = await supabase.from('inventory_transactions').insert({
         product_id: opts.productId,
         batch_id: batch.id,
         transaction_type: opts.type,
@@ -288,18 +299,19 @@ export function useInventory() {
         unit_price: unitPrice,
         revenue: opts.recordSale ? take * unitPrice : 0,
       });
+      if (txErr) return { error: txErr.message };
       if (opts.recordSale) {
-        await supabase.from('sales').insert({
+        const { error: sErr } = await supabase.from('sales').insert({
           product_id: opts.productId,
           batch_id: batch.id,
           quantity: take,
           unit_price: unitPrice,
           revenue: take * unitPrice,
         });
+        if (sErr) return { error: sErr.message };
       }
     }
 
-    await generateNotifications();
     await reload();
     return { error: null };
   };
@@ -323,45 +335,55 @@ export function useInventory() {
 
   // ---------- notifications ----------
 
+  const generatingNotifsRef = useMemo(() => ({ current: false }), []);
   const generateNotifications = useCallback(async () => {
-    if (!uid) return;
-    const { data: existing } = await supabase.from('notifications').select('message').limit(300);
-    const seen = new Set((existing ?? []).map((n) => n.message));
-    const rows: Omit<AppNotification, 'id' | 'created_at' | 'user_id'>[] = [];
+    if (!uid || generatingNotifsRef.current) return;
+    generatingNotifsRef.current = true;
+    try {
+      const { data: existing, error: exErr } = await supabase.from('notifications').select('message').limit(300);
+      if (exErr) { setError(exErr.message); return; }
+      const seen = new Set(
+        (existing ?? []).map((n) => (n.message.startsWith(DISMISSED_PREFIX) ? n.message.slice(DISMISSED_PREFIX.length) : n.message)),
+      );
+      const rows: Omit<AppNotification, 'id' | 'created_at' | 'user_id'>[] = [];
 
-    for (const product of products) {
-      const pb = batches.filter((b) => b.product_id === product.id && Number(b.remaining_quantity) > 0);
-      const totalRemaining = pb.reduce((s, b) => s + Number(b.remaining_quantity), 0);
-      for (const b of pb) {
-        const info = getExpiryInfo(b.expiry_date);
-        if (info.level === 'expired') {
-          const msg = product.is_medicine
-            ? `${product.name} expired on ${b.expiry_date}. Quarantined for safe disposal — do not sell or use.`
-            : `${product.name} expired on ${b.expiry_date}. Excluded from sale — record wastage or disposal.`;
-          if (!seen.has(msg)) rows.push({ message: msg, type: 'expired', priority: 'critical', is_read: false, product_id: product.id });
-        } else if (info.level === 'today') {
-          const msg = `${product.name} expires today — take action now.`;
-          if (!seen.has(msg)) rows.push({ message: msg, type: 'expiry', priority: 'high', is_read: false, product_id: product.id });
-        } else if (info.level === 'critical' || info.level === 'warning') {
-          const msg = `${product.name} is approaching expiry (${info.daysLeft} day${info.daysLeft === 1 ? '' : 's'} left).`;
-          if (!seen.has(msg)) rows.push({ message: msg, type: 'expiry', priority: info.level === 'critical' ? 'high' : 'medium', is_read: false, product_id: product.id });
+      for (const product of products) {
+        const pb = batches.filter((b) => b.product_id === product.id && Number(b.remaining_quantity) > 0);
+        const totalRemaining = pb.reduce((s, b) => s + Number(b.remaining_quantity), 0);
+        for (const b of pb) {
+          const info = getExpiryInfo(b.expiry_date);
+          if (info.level === 'expired') {
+            const msg = product.is_medicine
+              ? `${product.name} expired on ${b.expiry_date}. Quarantined for safe disposal — do not sell or use.`
+              : `${product.name} expired on ${b.expiry_date}. Excluded from sale — record wastage or disposal.`;
+            if (!seen.has(msg)) { seen.add(msg); rows.push({ message: msg, type: 'expired', priority: 'critical', is_read: false, product_id: product.id }); }
+          } else if (info.level === 'today') {
+            const msg = `${product.name} expires today — take action now.`;
+            if (!seen.has(msg)) { seen.add(msg); rows.push({ message: msg, type: 'expiry', priority: 'high', is_read: false, product_id: product.id }); }
+          } else if (info.level === 'critical' || info.level === 'warning') {
+            const msg = `${product.name} is approaching expiry (${info.daysLeft} day${info.daysLeft === 1 ? '' : 's'} left).`;
+            if (!seen.has(msg)) { seen.add(msg); rows.push({ message: msg, type: 'expiry', priority: info.level === 'critical' ? 'high' : 'medium', is_read: false, product_id: product.id }); }
+          }
+        }
+        if (totalRemaining > 0 && totalRemaining <= Number(product.min_threshold) && Number(product.min_threshold) > 0) {
+          const msg = `${product.name} stock is running low (${totalRemaining} ${product.unit} left).`;
+          if (!seen.has(msg)) { seen.add(msg); rows.push({ message: msg, type: 'low_stock', priority: 'medium', is_read: false, product_id: product.id }); }
         }
       }
-      if (totalRemaining > 0 && totalRemaining <= Number(product.min_threshold) && Number(product.min_threshold) > 0) {
-        const msg = `${product.name} stock is running low (${totalRemaining} ${product.unit} left).`;
-        if (!seen.has(msg)) rows.push({ message: msg, type: 'low_stock', priority: 'medium', is_read: false, product_id: product.id });
+      const highRisk = rows.filter((r) => r.priority === 'critical' || r.priority === 'high').length;
+      if (highRisk >= 5 && products.length > 0) {
+        const msg = `${highRisk} items in your inventory need urgent attention.`;
+        if (!seen.has(msg)) { seen.add(msg); rows.push({ message: msg, type: 'risk', priority: 'high', is_read: false, product_id: null }); }
       }
+      if (rows.length === 0) return;
+      const { error: insErr } = await supabase.from('notifications').insert(rows);
+      if (insErr) setError(insErr.message);
+    } finally {
+      generatingNotifsRef.current = false;
     }
-    const highRisk = rows.filter((r) => r.priority === 'critical' || r.priority === 'high').length;
-    if (highRisk >= 5 && products.length > 0) {
-      const msg = `${highRisk} items in your inventory need urgent attention.`;
-      if (!seen.has(msg)) rows.push({ message: msg, type: 'risk', priority: 'high', is_read: false, product_id: null });
-    }
-    if (rows.length === 0) return;
-    await supabase.from('notifications').insert(rows);
-  }, [uid, products, batches]);
+  }, [uid, products, batches, generatingNotifsRef]);
 
-  // Generate once per load cycle
+  // Generate once per load cycle using freshly reloaded products/batches
   const notifGeneratedRef = useMemo(() => ({ current: false }), []);
   useEffect(() => {
     if (loading) { notifGeneratedRef.current = false; return; }
@@ -369,27 +391,41 @@ export function useInventory() {
     notifGeneratedRef.current = true;
     (async () => {
       await generateNotifications();
-      const { data } = await supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(100);
-      setNotifications(data ?? []);
+      const { data, error: nErr } = await supabase.from('notifications').select('*').order('created_at', { ascending: false }).limit(100);
+      if (nErr) { setError(nErr.message); return; }
+      setNotifications((data ?? []).filter((item) => !item.message.startsWith(DISMISSED_PREFIX)));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading]);
 
-  const markNotificationRead = async (id: string) => {
-    await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+  const markNotificationRead = async (id: string): Promise<{ error: string | null }> => {
+    const { error: err } = await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+    if (err) { setError(err.message); return { error: err.message }; }
     setNotifications((ns) => ns.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    return { error: null };
   };
 
-  const dismissNotification = async (id: string) => {
-    await supabase.from('notifications').delete().eq('id', id);
+  const dismissNotification = async (id: string): Promise<{ error: string | null }> => {
+    const target = notifications.find((n) => n.id === id);
+    const nextMessage = target
+      ? (target.message.startsWith(DISMISSED_PREFIX) ? target.message : `${DISMISSED_PREFIX}${target.message}`)
+      : undefined;
+    const { error: err } = await supabase
+      .from('notifications')
+      .update({ is_read: true, ...(nextMessage !== undefined ? { message: nextMessage } : {}) })
+      .eq('id', id);
+    if (err) { setError(err.message); return { error: err.message }; }
     setNotifications((ns) => ns.filter((n) => n.id !== id));
+    return { error: null };
   };
 
-  const markAllNotificationsRead = async () => {
+  const markAllNotificationsRead = async (): Promise<{ error: string | null }> => {
     const unread = notifications.filter((n) => !n.is_read).map((n) => n.id);
-    if (unread.length === 0) return;
-    await supabase.from('notifications').update({ is_read: true }).in('id', unread);
+    if (unread.length === 0) return { error: null };
+    const { error: err } = await supabase.from('notifications').update({ is_read: true }).in('id', unread);
+    if (err) { setError(err.message); return { error: err.message }; }
     setNotifications((ns) => ns.map((n) => ({ ...n, is_read: true })));
+    return { error: null };
   };
 
   // ---------- reminders ----------
@@ -415,31 +451,78 @@ export function useInventory() {
     return { error: null };
   };
 
-  const recordReminderShown = async (productId: string, deadlineKind: 'expiry' | 'opened', dueDate: string): Promise<ReminderEvent | null> => {
-    if (!uid) return null;
-    const { data } = await supabase
+  const upsertReminderEvent = async (
+    productId: string,
+    deadlineKind: 'expiry' | 'opened',
+    dueDate: string,
+    status: ReminderEvent['status'],
+    snoozeUntil?: string,
+  ): Promise<{ data: ReminderEvent | null; error: string | null }> => {
+    if (!uid) return { data: null, error: 'Not signed in' };
+    const { data, error: err } = await supabase
       .from('reminder_events')
-      .insert({ product_id: productId, deadline_kind: deadlineKind, due_date: dueDate, status: 'shown' })
+      .upsert(
+        {
+          product_id: productId,
+          deadline_kind: deadlineKind,
+          due_date: dueDate,
+          status,
+          snooze_until: snoozeUntil ?? null,
+          shown_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,product_id,deadline_kind,due_date' },
+      )
       .select()
       .maybeSingle();
-    if (data) setReminderEvents((es) => [data as ReminderEvent, ...es]);
-    return data;
+    if (err) {
+      setError(err.message);
+      return { data: null, error: err.message };
+    }
+    if (data) {
+      const row = data as ReminderEvent;
+      setReminderEvents((es) => {
+        const idx = es.findIndex(
+          (e) =>
+            e.id === row.id ||
+            (e.product_id === row.product_id && e.deadline_kind === row.deadline_kind && e.due_date === row.due_date),
+        );
+        if (idx >= 0) {
+          const copy = [...es];
+          copy[idx] = row;
+          return copy;
+        }
+        return [row, ...es];
+      });
+      return { data: row, error: null };
+    }
+    return { data: null, error: null };
+  };
+
+  const recordReminderShown = async (productId: string, deadlineKind: 'expiry' | 'opened', dueDate: string): Promise<ReminderEvent | null> => {
+    const res = await upsertReminderEvent(productId, deadlineKind, dueDate, 'shown');
+    return res.data;
   };
 
   // ---------- shopping list ----------
 
-  const addShoppingItem = async (productName: string, quantity: number, unit?: string) => {
-    if (!productName.trim()) return;
-    await supabase.from('shopping_list').insert({ product_name: productName.trim(), quantity, unit: unit || null });
+  const addShoppingItem = async (productName: string, quantity: number, unit?: string): Promise<{ error: string | null }> => {
+    if (!productName.trim()) return { error: 'Product name is required.' };
+    const { error: err } = await supabase.from('shopping_list').insert({ product_name: productName.trim(), quantity, unit: unit || null });
+    if (err) { setError(err.message); return { error: err.message }; }
     await reload();
+    return { error: null };
   };
-  const toggleShoppingItem = async (item: ShoppingListItem) => {
-    await supabase.from('shopping_list').update({ is_completed: !item.is_completed }).eq('id', item.id);
+  const toggleShoppingItem = async (item: ShoppingListItem): Promise<{ error: string | null }> => {
+    const { error: err } = await supabase.from('shopping_list').update({ is_completed: !item.is_completed }).eq('id', item.id);
+    if (err) { setError(err.message); return { error: err.message }; }
     await reload();
+    return { error: null };
   };
-  const removeShoppingItem = async (id: string) => {
-    await supabase.from('shopping_list').delete().eq('id', id);
+  const removeShoppingItem = async (id: string): Promise<{ error: string | null }> => {
+    const { error: err } = await supabase.from('shopping_list').delete().eq('id', id);
+    if (err) { setError(err.message); return { error: err.message }; }
     await reload();
+    return { error: null };
   };
 
   // ---------- discounts ----------
@@ -464,7 +547,7 @@ export function useInventory() {
     loading, error, reload,
     addProduct, addBatch, updateBatch, deleteBatch, updateProduct, deleteProduct,
     markOpened, markUnopened,
-    saveReminderDefaults, updateReminderEvent, recordReminderShown,
+    saveReminderDefaults, updateReminderEvent, upsertReminderEvent, recordReminderShown,
     sell, recordConsumption, recordWaste, recordDonation, recordRestock,
     markNotificationRead, dismissNotification, markAllNotificationsRead,
     addShoppingItem, toggleShoppingItem, removeShoppingItem,

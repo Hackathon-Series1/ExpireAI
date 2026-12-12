@@ -35,3 +35,9 @@ dist/
 # Supabase local temporary files
 supabase/.temp/
 supabase/functions-deloy-state.json
+
+# Python ML caches & virtualenvs
+__pycache__/
+*.pyc
+ml/.venv/
+.venv/

@@ -15,16 +15,18 @@ export function ReminderSettingsPanel({ inv }: { inv: Inventory }) {
     return init;
   });
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
-  const loadedFor = useState(() => Symbol('init'))[0]; // placeholder to avoid re-seeding on every render
-  void loadedFor;
 
-  // Seed from loaded data once available (only if user hasn't edited)
+  // Sync from loaded Supabase data when available, without overwriting unsaved user edits.
   useEffect(() => {
-    if (current && !busy) {
-      setDefaultDays((d) => d || String(current.default_days));
+    if (current && !busy && !dirty) {
+      setDefaultDays(String(current.default_days));
+      const synced: Record<string, string> = {};
+      for (const [k, v] of Object.entries(current.category_days ?? {})) synced[k] = String(v);
+      setCategoryDays(synced);
     }
-  }, [current, busy]);
+  }, [current, busy, dirty]);
 
   const save = async () => {
     setError('');
@@ -41,6 +43,7 @@ export function ReminderSettingsPanel({ inv }: { inv: Inventory }) {
     const res = await inv.saveReminderDefaults(Math.round(d), cats);
     setBusy(false);
     if (res.error) { setError(res.error); return; }
+    setDirty(false);
     showToast('success', 'Reminder preferences saved');
   };
 
@@ -49,7 +52,7 @@ export function ReminderSettingsPanel({ inv }: { inv: Inventory }) {
       <h2 className="font-semibold text-gray-900 flex items-center gap-2"><Bell size={16} className="text-green-600" /> Smart reminders</h2>
       <p className="text-sm text-gray-500 mt-1 mb-4">
         Choose how early you want to be reminded before each deadline. Reminders appear as a pop-up when you open
-        ExpireSmart. Per-product settings (on each product) override category defaults, which override this account default.
+        ExpireAI. Per-product settings (on each product) override category defaults, which override this account default.
       </p>
 
       <div className="space-y-5">
@@ -61,13 +64,13 @@ export function ReminderSettingsPanel({ inv }: { inv: Inventory }) {
               step="1"
               className={`${inputClass} !w-24`}
               value={defaultDays}
-              onChange={(e) => setDefaultDays(e.target.value)}
+              onChange={(e) => { setDirty(true); setDefaultDays(e.target.value); }}
             />
             {REMINDER_PRESETS.map((p) => (
               <button
                 key={p}
                 type="button"
-                onClick={() => setDefaultDays(String(p))}
+                onClick={() => { setDirty(true); setDefaultDays(String(p)); }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${Number(defaultDays) === p ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
               >
                 {p}d
@@ -89,7 +92,7 @@ export function ReminderSettingsPanel({ inv }: { inv: Inventory }) {
                   placeholder="default"
                   className={`${inputClass} !py-1.5 !text-xs`}
                   value={categoryDays[c] ?? ''}
-                  onChange={(e) => setCategoryDays((prev) => ({ ...prev, [c]: e.target.value }))}
+                  onChange={(e) => { setDirty(true); setCategoryDays((prev) => ({ ...prev, [c]: e.target.value })); }}
                 />
               </label>
             ))}

@@ -15,6 +15,9 @@ interface SurplusListing {
   user_id: string;
   product_id: string;
   batch_id: string;
+  product_name: string;
+  product_category: string;
+  business_name: string;
   quantity: number;
   unit: string;
   expiry_date: string;
@@ -76,7 +79,7 @@ export function SurplusRescuePage({ inv }: { inv: Inventory }) {
     const views: ListingView[] = (lRes.data ?? []).map((l: SurplusListing) => ({
       ...l,
       product: inv.products.find((p) => p.id === l.product_id) ?? null,
-      businessName: nameOf(l.user_id),
+      businessName: l.business_name || nameOf(l.user_id),
       pendingQty: reqs.filter((r) => r.listing_id === l.id && r.status === 'pending').reduce((s, r) => s + Number(r.quantity), 0),
     }));
     setListings(views);
@@ -97,23 +100,29 @@ export function SurplusRescuePage({ inv }: { inv: Inventory }) {
     if (res.error) { showToast('error', res.error); return; }
 
     const newQty = Number(listing.quantity) - Number(req.quantity);
-    await supabase
+    const { error: lErr } = await supabase
       .from('surplus_listings')
       .update({ status: newQty <= 0 ? 'fulfilled' : 'open', quantity: Math.max(0, newQty), updated_at: new Date().toISOString() })
       .eq('id', listing.id);
-    await supabase.from('surplus_requests').update({ status: 'approved', updated_at: new Date().toISOString() }).eq('id', req.id);
+    if (lErr) { showToast('error', lErr.message); return; }
+
+    const { error: rErr } = await supabase.from('surplus_requests').update({ status: 'approved', updated_at: new Date().toISOString() }).eq('id', req.id);
+    if (rErr) { showToast('error', rErr.message); return; }
+
     showToast('success', `Donation approved — ${req.quantity} ${listing.unit} of ${listing.product.name} recorded`);
     await load();
   };
 
   const rejectRequest = async (req: SurplusRequest) => {
-    await supabase.from('surplus_requests').update({ status: 'rejected', updated_at: new Date().toISOString() }).eq('id', req.id);
+    const { error: rErr } = await supabase.from('surplus_requests').update({ status: 'rejected', updated_at: new Date().toISOString() }).eq('id', req.id);
+    if (rErr) { showToast('error', rErr.message); return; }
     showToast('info', 'Request rejected');
     await load();
   };
 
   const closeListing = async (listing: ListingView) => {
-    await supabase.from('surplus_listings').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('id', listing.id);
+    const { error: lErr } = await supabase.from('surplus_listings').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('id', listing.id);
+    if (lErr) { showToast('error', lErr.message); return; }
     showToast('info', 'Listing closed');
     await load();
   };
@@ -204,7 +213,7 @@ export function SurplusRescuePage({ inv }: { inv: Inventory }) {
                         <StatusBadge status={r.status} />
                       </div>
                       <p className="text-sm text-gray-600 mt-1">
-                        Requests <strong>{r.quantity}</strong> {listing?.unit ?? ''} of <strong>{listing?.product?.name ?? 'a listed product'}</strong>
+                        Requests <strong>{r.quantity}</strong> {listing?.unit ?? ''} of <strong>{listing?.product?.name ?? listing?.product_name ?? 'a listed product'}</strong>
                       </p>
                       {r.message && <p className="text-sm text-gray-500 mt-1 italic">"{r.message}"</p>}
                       <p className="text-[11px] text-gray-400 mt-1">{new Date(r.created_at).toLocaleString()}</p>
@@ -232,7 +241,7 @@ export function SurplusRescuePage({ inv }: { inv: Inventory }) {
               const listing = listings.find((l) => l.id === r.listing_id);
               return (
                 <div key={r.id} className="flex items-center justify-between text-sm">
-                  <span className="text-gray-700">{listing?.product?.name ?? 'Listing removed'} · {r.quantity} {listing?.unit ?? ''}</span>
+                  <span className="text-gray-700">{listing?.product?.name ?? listing?.product_name ?? 'Listing removed'} · {r.quantity} {listing?.unit ?? ''}</span>
                   <StatusBadge status={r.status} />
                 </div>
               );
@@ -276,8 +285,8 @@ function ListingCard({ listing, isMine = false, onClose }: { listing: ListingVie
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="font-semibold text-gray-900">{listing.product?.name ?? 'Removed product'}</h3>
-            {listing.product && <Badge className="bg-gray-100 text-gray-600 border-gray-200">{listing.product.category}</Badge>}
+            <h3 className="font-semibold text-gray-900">{listing.product?.name ?? listing.product_name ?? 'Removed product'}</h3>
+            {(listing.product?.category ?? listing.product_category) && <Badge className="bg-gray-100 text-gray-600 border-gray-200">{listing.product?.category ?? listing.product_category}</Badge>}
             <Badge className={RISK_STYLES[info.level].badge}>{info.label}</Badge>
             <StatusBadge status={listing.status} />
           </div>
@@ -370,6 +379,7 @@ function RequestModal({ listing, available, onClose, onDone }: {
 }
 
 function CreateListingModal({ inv, onClose, onCreated }: { inv: Inventory; onClose: () => void; onCreated: () => void }) {
+  const { profile } = useAuth();
   const { showToast } = useToast();
   const eligible = inv.rows
     .filter((r) => !DONATION_BLOCKED.includes(r.product.category))
@@ -398,6 +408,9 @@ function CreateListingModal({ inv, onClose, onCreated }: { inv: Inventory; onClo
     const { error } = await supabase.from('surplus_listings').insert({
       product_id: selected.row.product.id,
       batch_id: batch.id,
+      product_name: selected.row.product.name,
+      product_category: selected.row.product.category,
+      business_name: profile?.business_name || profile?.full_name || 'A business',
       quantity: q,
       unit: selected.row.product.unit,
       expiry_date: batch.expiry_date,

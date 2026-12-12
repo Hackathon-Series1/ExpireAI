@@ -25,7 +25,7 @@ export function FreshnessPage({ inv, onRescue }: { inv: Inventory; onRescue: (id
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Freshness After Opening</h1>
         <p className="text-sm text-gray-500">
-          Some products last months unopened but only days or weeks once opened. Mark them as opened and ExpireSmart
+          Some products last months unopened but only days or weeks once opened. Mark them as opened and ExpireAI
           tracks the post-opening use-by date alongside the printed expiry — whichever comes first.
         </p>
       </div>
